@@ -671,6 +671,22 @@ def test_vercel_analytics_script_exists():
     assert "/_vercel/insights/script.js" in html_content, "index.html에 Vercel Web Analytics 스크립트가 존재하지 않습니다."
 
 
+def test_matjalal_tag_contains_152_and_highlights_first_match_only():
+    """index.html의 #맛잘알 태그에 152-4370-꼴뚜기 젓갈이 포함되어야 하며, main.js의 highlightText가 첫 번째 일치 항목만 하이라이트해야 한다."""
+    public_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "public")
+    html_path = os.path.join(public_dir, "index.html")
+    js_path = os.path.join(public_dir, "main.js")
+    
+    with open(html_path, "r", encoding="utf-8") as f:
+        html_content = f.read()
+    with open(js_path, "r", encoding="utf-8") as f:
+        js_content = f.read()
+        
+    assert "152-4370-꼴뚜기 젓갈" in html_content, "index.html의 #맛잘알 태그에 '152-4370-꼴뚜기 젓갈'이 포함되어야 합니다."
+    assert "new RegExp(`(${escapedKeywords.join('|')})`, 'i')" in js_content, "main.js의 highlightText가 첫 번째 키워드만 하이라이트하도록 'i' 플래그를 사용해야 합니다."
+
+
+
 
 
 

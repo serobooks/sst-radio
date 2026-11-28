@@ -37,14 +37,14 @@ document.addEventListener('DOMContentLoaded', () => {
     const API_BASE = '/api';
     const SNIPPET_MAX_LENGTH = 180; // 💡 검색 결과 대사 카드에 띄울 최대 글자 수 (이 숫자를 변경해 분량을 조절해 보세요!)
 
-    // 2. 검색 결과 하이라이트 처리 헬퍼 함수 (쉼표로 구분된 다중 키워드 지원)
+    // 2. 검색 결과 하이라이트 처리 헬퍼 함수 (쉼표로 구분된 다중 키워드 지원, 첫 번째 매칭 항목만 하이라이트)
     function highlightText(text, keyword) {
         if (!keyword) return text;
         const keywords = keyword.split(',').map(k => k.trim()).filter(k => k);
         if (keywords.length === 0) return text;
         
         const escapedKeywords = keywords.map(k => k.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&'));
-        const regex = new RegExp(`(${escapedKeywords.join('|')})`, 'gi');
+        const regex = new RegExp(`(${escapedKeywords.join('|')})`, 'i');
         return text.replace(regex, '<span class="highlight">$1</span>');
     }
 
