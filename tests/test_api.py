@@ -717,7 +717,7 @@ def test_stats_api_authentication():
     assert res_auth.status_code == 200
     data = res_auth.json()
     assert "property_id" in data
-    assert data["property_id"] == "535809224"
+    assert data["property_id"] == "566110230"
 
 
 

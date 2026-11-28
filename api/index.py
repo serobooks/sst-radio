@@ -348,7 +348,7 @@ async def get_ga4_stats(key: str = Query(None, description="비밀 통계 페이
     if not key or key != expected_key:
         raise HTTPException(status_code=401, detail="비밀번호가 일치하지 않습니다.")
 
-    property_id = os.environ.get("GA4_PROPERTY_ID", "535809224")
+    property_id = os.environ.get("GA4_PROPERTY_ID", "566110230")
     creds = _load_ga_credentials()
 
     if not creds or "client_email" not in creds or "private_key" not in creds:
