@@ -686,6 +686,41 @@ def test_matjalal_tag_contains_152_and_highlights_first_match_only():
     assert "new RegExp(`(${escapedKeywords.join('|')})`, 'i')" in js_content, "main.js의 highlightText가 첫 번째 키워드만 하이라이트하도록 'i' 플래그를 사용해야 합니다."
 
 
+def test_ga4_tracking_and_stats_page_exists():
+    """index.html에 GA4 측정 ID(G-BGGZBK2KGN)와 수정구슬(🔮) 비밀 링크가 포함되어야 하며, public/stats.html 파일에 실시간 접속자가 제외되어 있어야 한다."""
+    public_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "public")
+    html_path = os.path.join(public_dir, "index.html")
+    js_path = os.path.join(public_dir, "main.js")
+    stats_html_path = os.path.join(public_dir, "stats.html")
+    
+    with open(html_path, "r", encoding="utf-8") as f:
+        html_content = f.read()
+    with open(js_path, "r", encoding="utf-8") as f:
+        js_content = f.read()
+    with open(stats_html_path, "r", encoding="utf-8") as f:
+        stats_html_content = f.read()
+        
+    assert "G-BGGZBK2KGN" in html_content, "index.html에 GA4 측정 ID 'G-BGGZBK2KGN'이 포함되어야 합니다."
+    assert 'href="stats.html"' in html_content or 'href="/stats.html"' in html_content, "index.html의 수정구슬(🔮)에 비밀 통계 페이지 링크가 걸려 있어야 합니다."
+    assert "gtag(" in js_content, "main.js에 GA4 이벤트 전송(gtag) 로직이 포함되어야 합니다."
+    assert os.path.exists(stats_html_path), "public/stats.html 비밀 통계 페이지가 존재해야 합니다."
+    assert "실시간 접속자" not in stats_html_content, "stats.html에서 실시간 접속자 지표는 제외되어야 합니다."
+
+
+
+def test_stats_api_authentication():
+    """/api/stats 엔드포인트는 잘못된 비밀번호 요청 시 401을 반환하고, 올바른 비밀번호('master') 요청 시 200을 반환해야 한다."""
+    res_unauth = client.get("/api/stats?key=wrong_password")
+    assert res_unauth.status_code == 401
+    
+    res_auth = client.get("/api/stats?key=master")
+    assert res_auth.status_code == 200
+    data = res_auth.json()
+    assert "property_id" in data
+    assert data["property_id"] == "535809224"
+
+
+
 
 
 

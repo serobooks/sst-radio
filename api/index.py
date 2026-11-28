@@ -1,9 +1,14 @@
 # -*- coding: utf-8 -*-
+import base64
+import hashlib
+import json
 import os
 import random
 import re
 import sys
+import time
 
+import httpx
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -216,6 +221,300 @@ async def get_random_advice():
         "video_id": video_id,
         "text": advice.get("text")
     }
+
+
+def _parse_asn1_der(data: bytes, offset: int = 0):
+    """ASN.1 DER 바이너리에서 태그, 값, 다음 오프셋을 순수 파이썬으로 파싱합니다."""
+    tag = data[offset]
+    offset += 1
+    length = data[offset]
+    offset += 1
+    if length & 0x80:
+        num_bytes = length & 0x7F
+        length = int.from_bytes(data[offset:offset + num_bytes], "big")
+        offset += num_bytes
+    value = data[offset:offset + length]
+    return tag, value, offset + length
+
+
+def _extract_rsa_n_d_from_pem(pem_str: str):
+    """PKCS#8 또는 PKCS#1 PEM 개인키에서 RSA 모듈러스(n)와 개인지수(d)를 추출합니다."""
+    lines = [line.strip() for line in pem_str.strip().splitlines() if not line.strip().startswith("-----")]
+    der = base64.b64decode("".join(lines))
+
+    tag, seq_bytes, _ = _parse_asn1_der(der, 0)
+    if tag != 0x30:
+        raise ValueError("유효하지 않은 PEM ASN.1 구조입니다.")
+
+    # 첫 번째 요소(version) 파싱 후 다음 요소 확인
+    _, _, pos = _parse_asn1_der(seq_bytes, 0)
+    next_tag, next_val, pos = _parse_asn1_der(seq_bytes, pos)
+
+    if next_tag == 0x30:
+        # PKCS#8: version, algorithmIdentifier(SEQUENCE), privateKey(OCTET STRING)
+        oct_tag, pkcs1_der, _ = _parse_asn1_der(seq_bytes, pos)
+        if oct_tag != 0x04:
+            raise ValueError("PKCS#8 privateKey OCTET STRING을 찾을 수 없습니다.")
+        _, rsa_seq, _ = _parse_asn1_der(pkcs1_der, 0)
+    else:
+        # PKCS#1: 이미 RSAPrivateKey SEQUENCE 내부
+        rsa_seq = seq_bytes
+
+    # RSAPrivateKey: version(0), n(1), e(2), d(3)
+    p = 0
+    integers = []
+    for _ in range(4):
+        t, v, p = _parse_asn1_der(rsa_seq, p)
+        if t != 0x02:
+            raise ValueError("RSA 개인키 INTEGER 필드가 아닙니다.")
+        integers.append(int.from_bytes(v, "big"))
+
+    return integers[1], integers[3]
+
+
+def _create_google_jwt(client_email: str, private_key_pem: str, scope: str) -> str:
+    """외부 C 확장 없이 순수 파이썬으로 Google OAuth2 서비스 계정용 RS256 JWT를 생성합니다."""
+    now = int(time.time())
+    header = {"alg": "RS256", "typ": "JWT"}
+    payload = {
+        "iss": client_email,
+        "scope": scope,
+        "aud": "https://oauth2.googleapis.com/token",
+        "iat": now,
+        "exp": now + 3600,
+    }
+
+    def b64url(b: bytes) -> str:
+        return base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
+
+    signing_input = f"{b64url(json.dumps(header).encode())}.{b64url(json.dumps(payload).encode())}"
+    digest = hashlib.sha256(signing_input.encode("ascii")).digest()
+
+    # SHA-256 ASN.1 DigestInfo prefix
+    digest_info = bytes.fromhex("3031300d060960864801650304020105000420") + digest
+    n, d = _extract_rsa_n_d_from_pem(private_key_pem)
+    k = (n.bit_length() + 7) // 8
+
+    pad_len = k - len(digest_info) - 3
+    em = b"\x00\x01" + (b"\xff" * pad_len) + b"\x00" + digest_info
+    sig_int = pow(int.from_bytes(em, "big"), d, n)
+    signature = sig_int.to_bytes(k, "big")
+
+    return f"{signing_input}.{b64url(signature)}"
+
+
+def _load_ga_credentials():
+    """환경변수 GA_CREDENTIALS_JSON 또는 루트의 ga_credentials.json 파일에서 서비스 계정 키를 읽습니다."""
+    raw_env = os.environ.get("GA_CREDENTIALS_JSON", "").strip()
+    if raw_env:
+        try:
+            return json.loads(raw_env)
+        except Exception:
+            try:
+                decoded = base64.b64decode(raw_env).decode("utf-8")
+                return json.loads(decoded)
+            except Exception:
+                return None
+
+    root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    local_path = os.path.join(root_dir, "ga_credentials.json")
+    if os.path.exists(local_path):
+        try:
+            with open(local_path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return None
+
+    # 루트 폴더에 다운로드된 서비스 계정 JSON 파일이 있는 경우 자동 탐색
+    for fname in os.listdir(root_dir):
+        if fname.endswith(".json") and fname not in ("vercel.json", "keywords.json", "target_words.json", "corrections.json", "embargoes.json", "package.json"):
+            fpath = os.path.join(root_dir, fname)
+            try:
+                with open(fpath, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict) and data.get("type") == "service_account":
+                    return data
+            except Exception:
+                continue
+    return None
+
+
+@app.get("/api/stats")
+async def get_ga4_stats(key: str = Query(None, description="비밀 통계 페이지 접속 비밀번호")):
+    """
+    나만의 비밀 통계 대시보드용 GA4 Data API 연동 엔드포인트
+    """
+    expected_key = os.environ.get("STATS_PASSWORD", "master")
+    if not key or key != expected_key:
+        raise HTTPException(status_code=401, detail="비밀번호가 일치하지 않습니다.")
+
+    property_id = os.environ.get("GA4_PROPERTY_ID", "535809224")
+    creds = _load_ga_credentials()
+
+    if not creds or "client_email" not in creds or "private_key" not in creds:
+        return {
+            "configured": False,
+            "property_id": property_id,
+            "measurement_id": "G-BGGZBK2KGN",
+            "message": "GA4 서비스 계정 JSON 키가 아직 등록되지 않았습니다. Vercel 환경변수(GA_CREDENTIALS_JSON) 또는 프로젝트 폴더의 ga_credentials.json 파일로 등록해 주세요."
+        }
+
+    try:
+        jwt_assertion = _create_google_jwt(
+            creds["client_email"],
+            creds["private_key"],
+            "https://www.googleapis.com/auth/analytics.readonly"
+        )
+
+        async with httpx.AsyncClient(timeout=15.0) as http_client:
+            token_res = await http_client.post(
+                "https://oauth2.googleapis.com/token",
+                data={
+                    "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                    "assertion": jwt_assertion,
+                }
+            )
+            if token_res.status_code != 200:
+                return {
+                    "configured": False,
+                    "property_id": property_id,
+                    "measurement_id": "G-BGGZBK2KGN",
+                    "message": f"구글 인증 토큰 발급 실패: {token_res.text}"
+                }
+
+            access_token = token_res.json().get("access_token")
+            headers = {"Authorization": f"Bearer {access_token}"}
+            base_url = f"https://analyticsdata.googleapis.com/v1beta/properties/{property_id}"
+
+            # 배치 리포트 (기간별 요약, 최근 14일 일별 추이, 이벤트별 카운트, 인기 검색어)
+            batch_res = await http_client.post(
+                f"{base_url}:batchRunReports",
+                headers=headers,
+                json={
+                    "requests": [
+                        # (0) 기간별 방문자 및 페이지뷰 요약 (오늘, 7일, 30일, 누적)
+                        {
+                            "dateRanges": [
+                                {"name": "today", "startDate": "today", "endDate": "today"},
+                                {"name": "7days", "startDate": "7daysAgo", "endDate": "today"},
+                                {"name": "30days", "startDate": "28daysAgo", "endDate": "today"},
+                                {"name": "total", "startDate": "2024-01-01", "endDate": "today"}
+                            ],
+                            "metrics": [
+                                {"name": "activeUsers"},
+                                {"name": "screenPageViews"}
+                            ]
+                        },
+                        # (1) 최근 14일 일별 추이
+                        {
+                            "dateRanges": [{"startDate": "13daysAgo", "endDate": "today"}],
+                            "dimensions": [{"name": "date"}],
+                            "metrics": [
+                                {"name": "activeUsers"},
+                                {"name": "screenPageViews"}
+                            ],
+                            "orderBys": [{"dimension": {"dimensionName": "date"}, "desc": False}]
+                        },
+                        # (2) 주요 이벤트 횟수 (검색, 포춘쿠키, 태그 클릭 등)
+                        {
+                            "dateRanges": [{"startDate": "2024-01-01", "endDate": "today"}],
+                            "dimensions": [{"name": "eventName"}],
+                            "metrics": [{"name": "eventCount"}]
+                        },
+                        # (3) 인기 검색어 TOP 15
+                        {
+                            "dateRanges": [{"startDate": "2024-01-01", "endDate": "today"}],
+                            "dimensions": [{"name": "searchTerm"}],
+                            "metrics": [{"name": "eventCount"}],
+                            "orderBys": [{"metric": {"metricName": "eventCount"}, "desc": True}],
+                            "limit": 15
+                        }
+                    ]
+                }
+            )
+
+            if batch_res.status_code != 200:
+                return {
+                    "configured": False,
+                    "property_id": property_id,
+                    "measurement_id": "G-BGGZBK2KGN",
+                    "message": f"GA4 리포트 조회 실패 (권한 또는 속성 ID 확인 필요): {batch_res.text}"
+                }
+
+            reports = batch_res.json().get("reports", [])
+
+            # (0) 요약 파싱
+            summary = {
+                "today": {"users": 0, "views": 0},
+                "7days": {"users": 0, "views": 0},
+                "30days": {"users": 0, "views": 0},
+                "total": {"users": 0, "views": 0},
+            }
+            range_keys = ["today", "7days", "30days", "total"]
+            if len(reports) > 0:
+                for row in reports[0].get("rows", []):
+                    dims = row.get("dimensionValues", [])
+                    vals = row.get("metricValues", [])
+                    r_key = dims[0]["value"] if dims else "today"
+                    if r_key.startswith("date_range_"):
+                        idx = int(r_key.replace("date_range_", ""))
+                        r_key = range_keys[idx] if idx < len(range_keys) else r_key
+                    if r_key in summary:
+                        summary[r_key] = {
+                            "users": int(vals[0]["value"]) if len(vals) > 0 else 0,
+                            "views": int(vals[1]["value"]) if len(vals) > 1 else 0,
+                        }
+
+            # (1) 일별 추이 파싱
+            daily = []
+            if len(reports) > 1:
+                for row in reports[1].get("rows", []):
+                    raw_d = row["dimensionValues"][0]["value"]  # YYYYMMDD
+                    fmt_d = f"{raw_d[4:6]}/{raw_d[6:8]}" if len(raw_d) == 8 else raw_d
+                    daily.append({
+                        "date": fmt_d,
+                        "users": int(row["metricValues"][0]["value"]),
+                        "views": int(row["metricValues"][1]["value"]),
+                    })
+
+            # (2) 이벤트 횟수 파싱
+            events = {}
+            if len(reports) > 2:
+                for row in reports[2].get("rows", []):
+                    ev_name = row["dimensionValues"][0]["value"]
+                    ev_cnt = int(row["metricValues"][0]["value"])
+                    events[ev_name] = ev_cnt
+
+            # (3) 인기 검색어 파싱
+            top_searches = []
+            if len(reports) > 3:
+                for row in reports[3].get("rows", []):
+                    term = row["dimensionValues"][0]["value"].strip()
+                    cnt = int(row["metricValues"][0]["value"])
+                    if term and term != "(not set)":
+                        top_searches.append({"term": term, "count": cnt})
+
+            return {
+                "configured": True,
+                "property_id": property_id,
+                "measurement_id": "G-BGGZBK2KGN",
+                "summary": summary,
+                "daily": daily,
+                "events": {
+                    "search": events.get("search", 0),
+                    "open_fortune_cookie": events.get("open_fortune_cookie", 0),
+                    "select_tag": events.get("select_tag", 0),
+                },
+                "top_searches": top_searches,
+            }
+
+    except Exception as e:
+        return {
+            "configured": False,
+            "property_id": property_id,
+            "measurement_id": "G-BGGZBK2KGN",
+            "message": f"GA4 데이터 조회 중 오류 발생: {str(e)}"
+        }
 
 # 로컬 단독 구동 시 정적 파일(HTML/CSS/JS)을 함께 서빙하기 위한 정적 파일 마운트
 # Vercel 환경이 아니거나, 실제 static_dir이 존재하는 경우에만 마운트합니다.

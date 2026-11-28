@@ -234,14 +234,29 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // 7. 이벤트 바인딩
+    // GA4 커스텀 이벤트 전송 헬퍼 함수
+    function trackGAEvent(eventName, params = {}) {
+        if (typeof window.gtag === 'function') {
+            window.gtag('event', eventName, params);
+        }
+    }
+
     // A. 검색창 이벤트
     searchBtn.addEventListener('click', () => {
-        performSearch(searchInput.value);
+        const val = searchInput.value ? searchInput.value.trim() : '';
+        if (val) {
+            trackGAEvent('search', { search_term: val });
+            performSearch(val);
+        }
     });
 
     searchInput.addEventListener('keypress', (e) => {
         if (e.key === 'Enter') {
-            performSearch(searchInput.value);
+            const val = searchInput.value ? searchInput.value.trim() : '';
+            if (val) {
+                trackGAEvent('search', { search_term: val });
+                performSearch(val);
+            }
         }
     });
 
@@ -250,14 +265,17 @@ document.addEventListener('DOMContentLoaded', () => {
         const clickedTag = e.target.closest('.tag-btn');
         if (clickedTag) {
             const query = clickedTag.getAttribute('data-tag');
+            const tagLabel = clickedTag.textContent.trim();
             
             // static: 쿼리일 경우 검색창에 지저분한 내부 데이터를 노출하지 않고 태그 라벨명만 예쁘게 표시합니다.
             if (query.startsWith("static:")) {
-                searchInput.value = clickedTag.textContent.replace('#', '').trim();
+                searchInput.value = tagLabel.replace('#', '').trim();
             } else {
                 searchInput.value = query;
             }
             
+            trackGAEvent('search', { search_term: tagLabel });
+            trackGAEvent('select_tag', { tag_name: tagLabel });
             performSearch(query);
         }
     });
@@ -266,6 +284,8 @@ document.addEventListener('DOMContentLoaded', () => {
     cookieWrapper.addEventListener('click', () => {
         // 이미 개봉된 상태라면 무시
         if (cookieWrapper.classList.contains('is-cracked') || cookieWrapper.classList.contains('is-shaking')) return;
+        
+        trackGAEvent('open_fortune_cookie');
         
         const cookieImg = document.getElementById('fortune-cookie-img');
         
