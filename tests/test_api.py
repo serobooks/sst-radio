@@ -720,6 +720,51 @@ def test_stats_api_authentication():
     assert data["property_id"] == "566110230"
 
 
+def test_meta_description_uses_unofficial_archive():
+    """index.html 메타 설명에 '공식 팬 아카이브' 대신 '비공식 팬 아카이브'가 사용되어야 한다."""
+    public_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "public")
+    html_path = os.path.join(public_dir, "index.html")
+    with open(html_path, "r", encoding="utf-8") as f:
+        html_content = f.read()
+
+    assert "비공식 팬 아카이브" in html_content, "index.html에 '비공식 팬 아카이브' 표현이 누락되었습니다."
+    assert " 공식 팬 아카이브" not in html_content, "index.html에 '공식 팬 아카이브' 표현이 남아있습니다."
+
+
+def test_search_engine_crawling_blocked():
+    """검색엔진 수집 차단을 위해 robots.txt, index.html, vercel.json에 차단 설정이 적용되어야 한다."""
+    import json
+
+    root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    public_dir = os.path.join(root_dir, "public")
+
+    # 1. robots.txt 확인
+    with open(os.path.join(public_dir, "robots.txt"), "r", encoding="utf-8") as f:
+        robots_content = f.read()
+    assert "User-agent: *" in robots_content
+    assert "Disallow: /" in robots_content
+    assert "Allow: /" not in robots_content
+    assert "Sitemap:" not in robots_content
+
+    # 2. index.html 메타 태그 확인
+    with open(os.path.join(public_dir, "index.html"), "r", encoding="utf-8") as f:
+        html_content = f.read()
+    assert '<meta name="robots" content="noindex, nofollow">' in html_content
+
+    # 3. vercel.json X-Robots-Tag 헤더 확인
+    with open(os.path.join(root_dir, "vercel.json"), "r", encoding="utf-8") as f:
+        vercel_config = json.load(f)
+    headers_rules = vercel_config.get("headers", [])
+    has_x_robots_tag = any(
+        h.get("key") == "X-Robots-Tag" and "noindex" in h.get("value", "") and "nofollow" in h.get("value", "")
+        for rule in headers_rules
+        for h in rule.get("headers", [])
+    )
+    assert has_x_robots_tag, "vercel.json에 X-Robots-Tag: noindex, nofollow 헤더가 누락되었습니다."
+
+
+
+
 
 
 

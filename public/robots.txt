@@ -1,4 +1,2 @@
 User-agent: *
-Allow: /
-
-Sitemap: https://sst-radio.vercel.app/sitemap.xml
+Disallow: /
